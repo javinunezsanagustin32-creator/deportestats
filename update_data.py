@@ -1,6 +1,6 @@
 import json
 import io
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import requests
 import pandas as pd
 from bs4 import BeautifulSoup
@@ -23,7 +23,7 @@ def safe_col_series(df, col):
 
 
 def _calc_streak_and_form(results_list, for_list, against_list, n=5):
-    """Calcula racha (ej. VVDVV), % victorias/puntos de racha y diferencia reciente en últimos n partidos."""
+    """Calcula racha (ej. WWDWW), % de puntos/victorias de racha y diferencia reciente en últimos n partidos."""
     if not results_list:
         return "", 0.0, 0.0
     sub_r = results_list[-n:]
@@ -118,7 +118,6 @@ def fetch_laliga():
         cards_total = sum(total_cards_list) / pj
         over45_cards = sum(1 for c in total_cards_list if c > 4.5) / pj * 100
 
-        # Cronología de partidos del equipo para racha reciente
         t_matches = df[(df["HomeTeam"] == t) | (df["AwayTeam"] == t)]
         res_seq, gf_seq, gc_seq = [], [], []
         for _, mrow in t_matches.iterrows():
@@ -202,93 +201,86 @@ def fetch_laliga():
     }
 
 
-def fetch_laliga_players_season(max_pages=10, min_games=4):
-    """Intenta obtener estadísticas acumuladas de temporada de LaLiga desde ESPN."""
-    base_url = "https://site.web.api.espn.com/apis/common/v3/sports/soccer/esp.1/statistics/byathlete"
-    players = []
-    seen = set()
+def fetch_laliga_players_recent(days_back=21, min_games=2):
+    """Recopila estadísticas por jugador de LaLiga de los últimos días vía ESPN con mínimo de partidos."""
+    stats_acc = {}
+    today = datetime.now(timezone.utc)
 
-    for page in range(1, max_pages + 1):
-        params = {
-            "region": "es",
-            "lang": "es",
-            "contentorigin": "espn",
-            "isqualified": "false",
-            "page": page,
-            "limit": 50,
-        }
+    for d in range(1, days_back + 1):
+        date_str = (today - timedelta(days=d)).strftime("%Y%m%d")
+        sb_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/scoreboard?dates={date_str}"
         try:
-            r = requests.get(base_url, params=params, headers=HEADERS, timeout=20)
+            r = requests.get(sb_url, headers=HEADERS, timeout=15)
             if r.status_code != 200:
-                break
-            data = r.json()
-            categories = data.get("categories", [])
-            athletes = data.get("athletes", [])
-            if not categories or not athletes:
-                break
-
-            stat_index = {}
-            for ci, cat in enumerate(categories):
-                for si, name_key in enumerate(cat.get("names", [])):
-                    stat_index[name_key] = (ci, si)
-
-            def get_stat(cats, keys, default=0.0):
-                for k in keys:
-                    pos = stat_index.get(k)
-                    if pos:
-                        ci, si = pos
-                        try:
-                            return float(cats[ci].get("totals", [])[si])
-                        except (IndexError, ValueError, TypeError):
-                            pass
-                return default
-
-            for item in athletes:
-                ath = item.get("athlete", {})
-                name = ath.get("displayName", "")
-                if not name or name in seen:
+                continue
+            sb = r.json()
+            for ev in sb.get("events", []):
+                status = ev.get("status", {}).get("type", {}).get("name", "")
+                if "FINAL" not in status.upper() and "FULL_TIME" not in status.upper():
                     continue
-                seen.add(name)
-
-                team_short = ath.get("teamShortName") or ath.get("teamName") or ""
-                cats = item.get("categories", [])
-
-                g = int(get_stat(cats, ["appearances", "gamesPlayed", "totalGames"], 0))
-                if g < min_games:
+                ev_id = ev.get("id")
+                sum_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/summary?event={ev_id}"
+                sr = requests.get(sum_url, headers=HEADERS, timeout=15)
+                if sr.status_code != 200:
                     continue
+                data = sr.json()
+                for roster_block in data.get("rosters", []):
+                    team_name = roster_block.get("team", {}).get("shortDisplayName", roster_block.get("team", {}).get("displayName", ""))
+                    for entry in roster_block.get("roster", []):
+                        name = entry.get("athlete", {}).get("displayName", "")
+                        if not name:
+                            continue
+                        st_list = entry.get("stats", [])
+                        if not st_list:
+                            continue
+                        st_map = {s.get("name", ""): s.get("value", 0) for s in st_list if isinstance(s, dict)}
+                        played = entry.get("starter", False) or any(
+                            float(st_map.get(k, 0) or 0) > 0
+                            for k in ["totalShots", "shotsOnTarget", "foulsCommitted", "totalGoals", "yellowCards"]
+                        )
+                        if not played:
+                            continue
 
-                goals_tot = get_stat(cats, ["totalGoals", "goals"], 0)
-                assists_tot = get_stat(cats, ["goalAssists", "assists"], 0)
-                shots_tot = get_stat(cats, ["totalShots", "shotsTotal"], 0)
-                sot_tot = get_stat(cats, ["shotsOnTarget"], 0)
-                fc_tot = get_stat(cats, ["foulsCommitted"], 0)
-                fs_tot = get_stat(cats, ["foulsSuffered"], 0)
-                yc_tot = get_stat(cats, ["yellowCards"], 0)
-                rc_tot = get_stat(cats, ["redCards"], 0)
-
-                players.append({
-                    "name": name,
-                    "team": team_short,
-                    "games": g,
-                    "goals": round(goals_tot / g, 2),
-                    "assists": round(assists_tot / g, 2),
-                    "shots": round(shots_tot / g, 2),
-                    "sot": round(sot_tot / g, 2),
-                    "fouls_c": round(fc_tot / g, 2),
-                    "fouls_s": round(fs_tot / g, 2),
-                    "yellows": round(yc_tot / g, 2),
-                    "reds": round(rc_tot / g, 2),
-                })
-
-            pag = data.get("pagination", {})
-            if page >= pag.get("pages", 1):
-                break
+                        if name not in stats_acc:
+                            stats_acc[name] = {
+                                "name": name, "team": team_name, "g": 0,
+                                "goals": 0, "assists": 0, "shots": 0, "sot": 0,
+                                "fouls_c": 0, "fouls_s": 0, "yellows": 0, "reds": 0
+                            }
+                        p = stats_acc[name]
+                        p["team"] = team_name or p.get("team", "")
+                        p["g"] += 1
+                        p["goals"] += float(st_map.get("totalGoals", 0) or 0)
+                        p["assists"] += float(st_map.get("goalAssists", 0) or 0)
+                        p["shots"] += float(st_map.get("totalShots", 0) or 0)
+                        p["sot"] += float(st_map.get("shotsOnTarget", 0) or 0)
+                        p["fouls_c"] += float(st_map.get("foulsCommitted", 0) or 0)
+                        p["fouls_s"] += float(st_map.get("foulsSuffered", 0) or 0)
+                        p["yellows"] += float(st_map.get("yellowCards", 0) or 0)
+                        p["reds"] += float(st_map.get("redCards", 0) or 0)
         except Exception as e:
-            print(f"LaLiga season players error: {e}")
-            break
+            print(f"LaLiga players {date_str} error: {e}")
 
-    players.sort(key=lambda x: (x["goals"], x["sot"], x["shots"]), reverse=True)
-    print(f"LaLiga jugadores temporada encontrados: {len(players)}")
+    players = []
+    for p in stats_acc.values():
+        g = p["g"]
+        if g < min_games:
+            continue
+        players.append({
+            "name": p["name"],
+            "team": p["team"],
+            "games": g,
+            "goals": round(p["goals"] / g, 2),
+            "assists": round(p["assists"] / g, 2),
+            "shots": round(p["shots"] / g, 2),
+            "sot": round(p["sot"] / g, 2),
+            "fouls_c": round(p["fouls_c"] / g, 2),
+            "fouls_s": round(p["fouls_s"] / g, 2),
+            "yellows": round(p["yellows"] / g, 2),
+            "reds": round(p["reds"] / g, 2),
+        })
+    players.sort(key=lambda x: (x["sot"], x["shots"], x["goals"]), reverse=True)
+    print(f"LaLiga jugadores encontrados (últ. {days_back}d, min {min_games} PJ): {len(players)}")
     return players
 
 
@@ -305,7 +297,7 @@ def _extract_splits_home_away(entry, fallback_ppg, fallback_oppg):
             pf = smap.get("avgPointsFor")
             pc = smap.get("avgPointsAgainst")
             if pf is not None and pc is not None:
-                if "home" in sname or "vs" in sname and "at" not in sname:
+                if "home" in sname or ("vs" in sname and "at" not in sname):
                     home_ppg, home_oppg = round(float(pf), 1), round(float(pc), 1)
                 elif "road" in sname or "away" in sname or "at " in sname:
                     away_ppg, away_oppg = round(float(pf), 1), round(float(pc), 1)
@@ -639,7 +631,7 @@ def main():
     output = {
         "updated_at": datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC"),
         "laliga": fetch_laliga(),
-        "laliga_players": fetch_laliga_players_season(max_pages=10, min_games=4),
+        "laliga_players": fetch_laliga_players_recent(days_back=21, min_games=2),
         "nba": fetch_nba(),
         "nba_players": fetch_nba_players_season(max_pages=8, min_games=5),
         "acb": fetch_acb(),
