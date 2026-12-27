@@ -163,44 +163,54 @@ def fetch_nba():
 
 
 def fetch_acb():
-    """Lee la clasificación y medias de puntos de la ACB (Liga Endesa) desde Eurobasket con respaldo."""
+    """Lee la clasificación de la ACB desde Eurobasket/acb.com con diagnóstico."""
     teams = []
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
     }
 
-    # Fuente 1: Eurobasket (tabla directa con PPG y OPPG)
+    # Fuente 1: Eurobasket
     try:
         url_eb = "https://www.eurobasket.com/Spain/basketball-Liga-Endesa-Standings.aspx"
         r = requests.get(url_eb, headers=headers, timeout=20)
+        print(f"ACB Eurobasket HTTP: {r.status_code}, bytes: {len(r.text)}")
         if r.status_code == 200:
             soup = BeautifulSoup(r.text, "html.parser")
             for table in soup.find_all("table"):
                 rows = table.find_all("tr")
-                if len(rows) < 10:
+                if len(rows) < 12:
                     continue
                 for row in rows:
                     cols = [c.get_text(" ", strip=True) for c in row.find_all(["td", "th"])]
-                    # Buscamos filas que empiecen por número de posición y tengan al menos 11 columnas
-                    if len(cols) >= 11 and cols[0].replace(".", "").isdigit():
+                    if len(cols) >= 8 and cols[0].replace(".", "").isdigit():
                         try:
                             name = cols[1]
                             pj = int(cols[2])
                             w = int(cols[3])
                             l = int(cols[4])
-                            ppg = float(cols[9].replace(",", "."))
-                            oppg = float(cols[10].replace(",", "."))
-                            teams.append({
-                                "team": name,
-                                "pj": pj,
-                                "w": w,
-                                "l": l,
-                                "ppg": round(ppg, 1),
-                                "oppg": round(oppg, 1),
-                                "total_avg": round(ppg + oppg, 1),
-                                "diff": round(ppg - oppg, 1),
-                            })
+                            floats = []
+                            for x in cols[5:]:
+                                x_clean = x.replace(",", ".")
+                                try:
+                                    val = float(x_clean)
+                                    if 55 <= val <= 120:
+                                        floats.append(val)
+                                except ValueError:
+                                    pass
+                            ppg = round(floats[0], 1) if len(floats) >= 1 else 0.0
+                            oppg = round(floats[1], 1) if len(floats) >= 2 else 0.0
+                            if pj > 0 and ppg > 0:
+                                teams.append({
+                                    "team": name,
+                                    "pj": pj,
+                                    "w": w,
+                                    "l": l,
+                                    "ppg": ppg,
+                                    "oppg": oppg,
+                                    "total_avg": round(ppg + oppg, 1),
+                                    "diff": round(ppg - oppg, 1),
+                                })
                         except ValueError:
                             continue
                 if len(teams) >= 10:
@@ -208,11 +218,12 @@ def fetch_acb():
     except Exception as e:
         print(f"ACB Eurobasket error: {e}")
 
-    # Fuente 2 (respaldo): acb.com
+    # Fuente 2: respaldo en acb.com
     if not teams:
         try:
             url_acb = "https://www.acb.com/resultados-clasificacion/ver"
             r = requests.get(url_acb, headers=headers, timeout=20)
+            print(f"ACB oficial HTTP: {r.status_code}, bytes: {len(r.text)}")
             if r.status_code == 200:
                 soup = BeautifulSoup(r.text, "html.parser")
                 table = soup.find("table")
@@ -242,16 +253,15 @@ def fetch_acb():
                             except ValueError:
                                 continue
         except Exception as e:
-            print(f"ACB fallback error: {e}")
+            print(f"ACB oficial error: {e}")
 
+    print(f"ACB equipos encontrados: {len(teams)}")
     return {
         "season": "Liga Endesa",
         "teams": teams,
         "matches": [],
-        "note": "" if teams else "No se pudo leer la tabla de ACB en esta ejecución."
+        "note": "" if teams else "No se pudo leer la tabla de ACB automáticamente (revisa el log en Actions)."
     }
-
-
 def main():
     output = {
         "updated_at": datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC"),
