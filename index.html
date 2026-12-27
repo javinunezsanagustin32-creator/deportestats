@@ -62,6 +62,19 @@
       <div id="valueResult" class="mt-3 text-xs p-2.5 rounded-xl bg-slate-900 border border-slate-800"></div>
     </section>
 
+    <!-- Jugadores / Props -->
+    <section id="playersSection" class="card p-4">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-sm font-bold text-amber-300">Jugadores / Props Esperados</h2>
+        <span id="playersCount" class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300"></span>
+      </div>
+      <div class="flex gap-2 mb-3">
+        <input id="playerSearch" type="text" placeholder="Buscar jugador o equipo..." class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs outline-none focus:border-blue-500" />
+        <select id="playerSort" class="bg-slate-900 border border-slate-700 rounded-xl px-2 py-2 text-xs"></select>
+      </div>
+      <div id="playersList" class="space-y-2 max-h-[420px] overflow-y-auto pr-1"></div>
+    </section>
+
     <!-- Tabla de Medias -->
     <section class="card p-4">
       <div class="flex items-center justify-between mb-2">
@@ -69,7 +82,7 @@
         <span id="seasonBadge" class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300"></span>
       </div>
       <div class="overflow-x-auto">
-        <table id="statsTable" class="w-full text-[11px] text-left"></table>
+        <table id="statsTable" class="w-full text-[11px] text-left whitespace-nowrap"></table>
       </div>
     </section>
 
@@ -83,6 +96,8 @@
   <script>
     let DATA = null;
     let CURRENT = 'laliga';
+
+    const n = (v, dec = 1) => (typeof v === 'number' && !isNaN(v)) ? v.toFixed(dec) : '0';
 
     async function loadData() {
       try {
@@ -110,24 +125,25 @@
         document.getElementById('predictionBox').innerHTML = '<div class="col-span-2 text-xs text-slate-400">Sin datos disponibles todavía para esta liga.</div>';
         document.getElementById('statsTable').innerHTML = '';
         document.getElementById('matchesList').innerHTML = '<p class="text-xs text-slate-400">Sin partidos.</p>';
-        return;
+      } else {
+        league.teams.forEach((t, i) => {
+          homeSel.innerHTML += `<option value="${i}">${t.team}</option>`;
+          awaySel.innerHTML += `<option value="${i}" ${i === 1 ? 'selected' : ''}>${t.team}</option>`;
+        });
+        renderPrediction();
+        renderTable(league.teams);
+        renderMatches(league.matches || []);
       }
 
-      league.teams.forEach((t, i) => {
-        homeSel.innerHTML += `<option value="${i}">${t.team}</option>`;
-        awaySel.innerHTML += `<option value="${i}" ${i === 1 ? 'selected' : ''}>${t.team}</option>`;
-      });
-
-      renderPrediction();
-      renderTable(league.teams);
-      renderMatches(league.matches || []);
+      setupPlayerControls();
+      renderPlayers();
     }
 
-    function statCard(label, value, sub = '') {
+    function statCard(label, value, sub = '', accent = 'text-white') {
       return `<div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
         <div class="text-[10px] text-slate-400">${label}</div>
-        <div class="text-base font-bold text-white">${value}</div>
-        ${sub ? `<div class="text-[10px] text-slate-400">${sub}</div>` : ''}
+        <div class="text-base font-bold ${accent}">${value}</div>
+        ${sub ? `<div class="text-[10px] text-slate-400 mt-0.5 leading-tight">${sub}</div>` : ''}
       </div>`;
     }
 
@@ -139,40 +155,177 @@
       const box = document.getElementById('predictionBox');
 
       if (CURRENT === 'laliga') {
-        const expGoals = ((h.gf + a.gc)/2 + (a.gf + h.gc)/2).toFixed(2);
-        const expCorners = ((h.corners_f + a.corners_c)/2 + (a.corners_f + h.corners_c)/2).toFixed(1);
-        const expFouls = ((h.fouls_f + a.fouls_c)/2 + (a.fouls_f + h.fouls_c)/2).toFixed(1);
-        const expSot = ((h.sot + a.sot)/2 * 2).toFixed(1);
-        const expYellows = (h.yellows + a.yellows).toFixed(1);
-        const over25 = ((h.over25 + a.over25)/2).toFixed(0);
+        const expGoals = ((h.gf + a.gc) / 2 + (a.gf + h.gc) / 2).toFixed(2);
+        const expHT = (((h.ht_gf || 0) + (a.ht_gc || 0)) / 2 + ((a.ht_gf || 0) + (h.ht_gc || 0)) / 2).toFixed(2);
+        const expCorners = ((h.corners_f + a.corners_c) / 2 + (a.corners_f + h.corners_c) / 2).toFixed(1);
+        const expFouls = ((h.fouls_f + a.fouls_c) / 2 + (a.fouls_f + h.fouls_c) / 2).toFixed(1);
+        const expShots = ((h.shots + (a.shots_c || a.shots)) / 2 + (a.shots + (h.shots_c || h.shots)) / 2).toFixed(1);
+        const expSot = ((h.sot + (a.sot_c || a.sot)) / 2 + (a.sot + (h.sot_c || h.sot)) / 2).toFixed(1);
+        const expYellows = ((h.yellows || 0) + (a.yellows || 0)).toFixed(1);
+        const expReds = ((h.reds || 0) + (a.reds || 0)).toFixed(2);
+        const expCards = ((h.cards_total || h.yellows || 0) + (a.cards_total || a.yellows || 0)) / (h.cards_total ? 2 : 1);
+
+        const ov15 = (((h.over15 || 0) + (a.over15 || 0)) / 2).toFixed(0);
+        const ov25 = (((h.over25 || 0) + (a.over25 || 0)) / 2).toFixed(0);
+        const ov35 = (((h.over35 || 0) + (a.over35 || 0)) / 2).toFixed(0);
+        const btts = (((h.btts || 0) + (a.btts || 0)) / 2).toFixed(0);
+        const ov85c = (((h.over85_c || 0) + (a.over85_c || 0)) / 2).toFixed(0);
+        const ov95c = (((h.over95_c || 0) + (a.over95_c || 0)) / 2).toFixed(0);
+        const ov105c = (((h.over105_c || 0) + (a.over105_c || 0)) / 2).toFixed(0);
+        const ov45cards = (((h.over45_cards || 0) + (a.over45_cards || 0)) / 2).toFixed(0);
 
         box.innerHTML =
-          statCard('Goles Esperados', expGoals, `Over 2.5: ${over25}%`) +
-          statCard('Córners Esperados', expCorners, `Ov 9.5: ${((h.over95_c+a.over95_c)/2).toFixed(0)}%`) +
-          statCard('Faltas Esperadas', expFouls) +
-          statCard('Tiros a Puerta', expSot, `Tarjetas: ~${expYellows}`);
+          statCard('Goles Esperados', expGoals, `Ov1.5: ${ov15}% · Ov2.5: ${ov25}% · Ov3.5: ${ov35}%`, 'text-blue-300') +
+          statCard('Ambos Marcan / HT', `${btts}%`, `Goles 1ª parte est.: ${expHT}`) +
+          statCard('Córners Esperados', expCorners, `Ov8.5: ${ov85c}% · Ov9.5: ${ov95c}% · Ov10.5: ${ov105c}%`) +
+          statCard('Tarjetas Totales Est.', expCards.toFixed(1), `Amarillas: ~${expYellows} · Rojas: ~${expReds} · Ov4.5: ${ov45cards}%`, 'text-amber-300') +
+          statCard('Tiros / A Puerta', `${expSot} TaP`, `Tiros totales est.: ${expShots}`) +
+          statCard('Faltas Esperadas', expFouls, `${h.team.slice(0,9)}: ${h.fouls_f} · ${a.team.slice(0,9)}: ${a.fouls_f}`);
       } else {
         const hPts = ((h.ppg + a.oppg) / 2).toFixed(1);
         const aPts = ((a.ppg + h.oppg) / 2).toFixed(1);
         const total = (parseFloat(hPts) + parseFloat(aPts)).toFixed(1);
         const diff = (parseFloat(hPts) - parseFloat(aPts)).toFixed(1);
         box.innerHTML =
-          statCard('Total Puntos Est.', total, `Línea Over/Under`) +
-          statCard('Hándicap Est.', (diff > 0 ? '+' : '') + diff, `${h.team.slice(0,12)}`) +
-          statCard('Puntos Local', hPts) +
-          statCard('Puntos Visitante', aPts);
+          statCard('Total Puntos Est.', total, `Línea Over/Under`, 'text-blue-300') +
+          statCard('Hándicap Est.', (diff > 0 ? '+' : '') + diff, `${h.team.slice(0, 14)}`) +
+          statCard('Puntos Local', hPts, `Media PF: ${h.ppg} · PC rival: ${a.oppg}`) +
+          statCard('Puntos Visitante', aPts, `Media PF: ${a.ppg} · PC rival: ${h.oppg}`);
       }
+    }
+
+    function setupPlayerControls() {
+      const sec = document.getElementById('playersSection');
+      const sortSel = document.getElementById('playerSort');
+      document.getElementById('playerSearch').value = '';
+
+      if (CURRENT === 'acb') {
+        sec.classList.add('hidden');
+        return;
+      }
+      sec.classList.remove('hidden');
+
+      if (CURRENT === 'laliga') {
+        sortSel.innerHTML = `
+          <option value="sot">Tiros a puerta</option>
+          <option value="shots">Tiros totales</option>
+          <option value="goals">Goles</option>
+          <option value="yellows">Tarjetas</option>
+          <option value="fouls_c">Faltas com.</option>
+          <option value="fouls_s">Faltas rec.</option>
+        `;
+      } else {
+        sortSel.innerHTML = `
+          <option value="pts">Puntos</option>
+          <option value="pra">PRA</option>
+          <option value="t3m">Triples anot.</option>
+          <option value="t3a">Triples int.</option>
+          <option value="fga">Tiros campo int.</option>
+          <option value="reb">Rebotes</option>
+          <option value="ast">Asistencias</option>
+          <option value="stl">Robos</option>
+          <option value="blk">Tapones</option>
+        `;
+      }
+    }
+
+    function renderPlayers() {
+      if (!DATA || CURRENT === 'acb') return;
+      const key = CURRENT === 'laliga' ? 'laliga_players' : 'nba_players';
+      const raw = DATA[key] || [];
+      const query = document.getElementById('playerSearch').value.trim().toLowerCase();
+      const sortBy = document.getElementById('playerSort').value;
+      const list = document.getElementById('playersList');
+
+      if (!raw.length) {
+        document.getElementById('playersCount').textContent = '0';
+        list.innerHTML = '<p class="text-xs text-slate-400">Sin datos de jugadores todavía. Ejecuta "Actualizar Estadisticas" en GitHub Actions para generarlos.</p>';
+        return;
+      }
+
+      const filtered = raw
+        .filter(p => !query || p.name.toLowerCase().includes(query) || (p.team || '').toLowerCase().includes(query))
+        .sort((a, b) => (b[sortBy] || 0) - (a[sortBy] || 0));
+
+      document.getElementById('playersCount').textContent = `${filtered.length} jugadores`;
+
+      list.innerHTML = filtered.slice(0, 60).map(p => {
+        if (CURRENT === 'laliga') {
+          return `<div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+            <div class="flex justify-between items-center">
+              <div>
+                <div class="text-xs font-bold text-white">${p.name}</div>
+                <div class="text-[10px] text-slate-400">${p.team} · ${p.games} PJ recientes</div>
+              </div>
+              <div class="text-right">
+                <div class="text-xs font-bold text-blue-300">${n(p.sot, 2)} TaP</div>
+                <div class="text-[10px] text-slate-400">${n(p.shots, 2)} tiros</div>
+              </div>
+            </div>
+            <div class="grid grid-cols-4 gap-1.5 mt-2 text-center text-[10px]">
+              <div class="bg-slate-950/60 rounded-lg py-1"><div class="text-slate-400">Goles</div><div class="font-semibold">${n(p.goals, 2)}</div></div>
+              <div class="bg-slate-950/60 rounded-lg py-1"><div class="text-slate-400">Asist.</div><div class="font-semibold">${n(p.assists, 2)}</div></div>
+              <div class="bg-slate-950/60 rounded-lg py-1"><div class="text-slate-400">Falt. C/R</div><div class="font-semibold">${n(p.fouls_c, 1)}/${n(p.fouls_s, 1)}</div></div>
+              <div class="bg-slate-950/60 rounded-lg py-1"><div class="text-amber-300">TA/TR</div><div class="font-semibold">${n(p.yellows, 2)}/${n(p.reds, 2)}</div></div>
+            </div>
+          </div>`;
+        } else {
+          return `<div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+            <div class="flex justify-between items-center">
+              <div>
+                <div class="text-xs font-bold text-white">${p.name}</div>
+                <div class="text-[10px] text-slate-400">${p.team} · ${p.games} PJ (últ. 7d)</div>
+              </div>
+              <div class="text-right">
+                <div class="text-xs font-bold text-blue-300">${n(p.pts)} PTS</div>
+                <div class="text-[10px] text-emerald-300">PRA: ${n(p.pra ?? (p.pts + p.reb + p.ast))}</div>
+              </div>
+            </div>
+            <div class="grid grid-cols-4 gap-1.5 mt-2 text-center text-[10px]">
+              <div class="bg-slate-950/60 rounded-lg py-1"><div class="text-slate-400">Triples</div><div class="font-semibold">${n(p.t3m)}/${n(p.t3a)}</div></div>
+              <div class="bg-slate-950/60 rounded-lg py-1"><div class="text-slate-400">TC (FG)</div><div class="font-semibold">${n(p.fgm)}/${n(p.fga)}</div></div>
+              <div class="bg-slate-950/60 rounded-lg py-1"><div class="text-slate-400">TL (FT)</div><div class="font-semibold">${n(p.ftm)}/${n(p.fta)}</div></div>
+              <div class="bg-slate-950/60 rounded-lg py-1"><div class="text-slate-400">REB/AST</div><div class="font-semibold">${n(p.reb)}/${n(p.ast)}</div></div>
+            </div>
+            <div class="flex justify-between text-[10px] text-slate-400 mt-1.5 px-1">
+              <span>ROB: <strong class="text-slate-200">${n(p.stl)}</strong></span>
+              <span>TAP: <strong class="text-slate-200">${n(p.blk)}</strong></span>
+              <span>PÉR: <strong class="text-slate-200">${n(p.to)}</strong></span>
+              <span>FALT: <strong class="text-slate-200">${n(p.pf)}</strong></span>
+            </div>
+          </div>`;
+        }
+      }).join('');
     }
 
     function renderTable(teams) {
       const table = document.getElementById('statsTable');
       if (CURRENT === 'laliga') {
         table.innerHTML = `<thead class="text-slate-400 border-b border-slate-800">
-          <tr><th class="py-1.5">Equipo</th><th>GF</th><th>GC</th><th>Cór.</th><th>Falt.</th><th>TaP</th></tr>
+          <tr>
+            <th class="py-1.5 pr-2">Equipo</th>
+            <th class="px-1.5">GF</th>
+            <th class="px-1.5">GC</th>
+            <th class="px-1.5">BTTS</th>
+            <th class="px-1.5">Ov2.5</th>
+            <th class="px-1.5">Cór.</th>
+            <th class="px-1.5">TaP</th>
+            <th class="px-1.5">Falt.</th>
+            <th class="px-1.5">TA</th>
+            <th class="px-1.5">TR</th>
+          </tr>
         </thead><tbody>` +
         teams.map(t => `<tr class="border-b border-slate-800/60">
-          <td class="py-1.5 font-medium">${t.team}</td>
-          <td>${t.gf}</td><td>${t.gc}</td><td>${t.corners_f}</td><td>${t.fouls_f}</td><td>${t.sot}</td>
+          <td class="py-1.5 pr-2 font-medium">${t.team}</td>
+          <td class="px-1.5">${t.gf}</td>
+          <td class="px-1.5">${t.gc}</td>
+          <td class="px-1.5">${t.btts ?? '-'}%</td>
+          <td class="px-1.5">${t.over25}%</td>
+          <td class="px-1.5">${t.corners_f}</td>
+          <td class="px-1.5">${t.sot}</td>
+          <td class="px-1.5">${t.fouls_f}</td>
+          <td class="px-1.5 text-amber-300">${t.yellows}</td>
+          <td class="px-1.5 text-rose-400">${t.reds ?? 0}</td>
         </tr>`).join('') + '</tbody>';
       } else {
         table.innerHTML = `<thead class="text-slate-400 border-b border-slate-800">
@@ -195,13 +348,15 @@
         <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs">
           <div class="flex justify-between items-center font-semibold">
             <span>${m.home} vs ${m.away}</span>
-            <span class="text-blue-400">${m.score}</span>
+            <span class="text-blue-400">${m.score} ${m.ht_score ? `<span class="text-[10px] text-slate-400 font-normal">(HT ${m.ht_score})</span>` : ''}</span>
           </div>
-          <div class="text-[10px] text-slate-400 mt-1 flex flex-wrap gap-x-3">
+          <div class="text-[10px] text-slate-400 mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
             <span>${m.date}</span>
             ${m.corners ? `<span>Córners: ${m.corners}</span>` : ''}
             ${m.fouls ? `<span>Faltas: ${m.fouls}</span>` : ''}
             ${m.sot ? `<span>TaP: ${m.sot}</span>` : ''}
+            ${m.yellows ? `<span class="text-amber-300">TA: ${m.yellows}</span>` : ''}
+            ${m.reds ? `<span class="text-rose-400">TR: ${m.reds}</span>` : ''}
             ${m.status ? `<span>${m.status}</span>` : ''}
           </div>
         </div>
@@ -236,6 +391,8 @@
 
     document.getElementById('homeSelect').addEventListener('change', renderPrediction);
     document.getElementById('awaySelect').addEventListener('change', renderPrediction);
+    document.getElementById('playerSearch').addEventListener('input', renderPlayers);
+    document.getElementById('playerSort').addEventListener('change', renderPlayers);
     document.getElementById('oddsInput').addEventListener('input', calcValue);
     document.getElementById('probInput').addEventListener('input', calcValue);
     document.getElementById('reloadBtn').addEventListener('click', loadData);
