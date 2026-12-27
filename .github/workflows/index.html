@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>DeporteStats Pro</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #0b0f19; color: #f1f5f9; font-family: system-ui, -apple-system, sans-serif; }
+    .card { background: #131a2a; border: 1px solid #1e293b; border-radius: 16px; }
+    .tab-active { background: #3b82f6; color: #fff; }
+  </style>
+</head>
+<body class="pb-16">
+  <header class="sticky top-0 z-20 bg-[#0b0f19]/95 backdrop-blur border-b border-slate-800 px-4 py-3">
+    <div class="flex items-center justify-between max-w-lg mx-auto">
+      <div>
+        <h1 class="text-lg font-bold tracking-tight">Deporte<span class="text-blue-400">Stats</span></h1>
+        <p id="updatedAt" class="text-[11px] text-slate-400">Cargando datos...</p>
+      </div>
+      <button id="reloadBtn" class="text-xs bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700">
+        Recargar
+      </button>
+    </div>
+    <div class="grid grid-cols-3 gap-2 mt-3 max-w-lg mx-auto">
+      <button data-league="laliga" class="league-btn py-2 text-xs font-semibold rounded-xl bg-slate-800 tab-active">LaLiga</button>
+      <button data-league="nba" class="league-btn py-2 text-xs font-semibold rounded-xl bg-slate-800 text-slate-300">NBA</button>
+      <button data-league="acb" class="league-btn py-2 text-xs font-semibold rounded-xl bg-slate-800 text-slate-300">ACB</button>
+    </div>
+  </header>
+
+  <main class="max-w-lg mx-auto px-4 mt-4 space-y-4">
+    <!-- Predictor de Partido -->
+    <section class="card p-4">
+      <h2 class="text-sm font-bold text-blue-300 mb-3">Predictor / Comparador de Partido</h2>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="text-[11px] text-slate-400 block mb-1">Local</label>
+          <select id="homeSelect" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-xs"></select>
+        </div>
+        <div>
+          <label class="text-[11px] text-slate-400 block mb-1">Visitante</label>
+          <select id="awaySelect" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-xs"></select>
+        </div>
+      </div>
+      <div id="predictionBox" class="mt-4 grid grid-cols-2 gap-2"></div>
+    </section>
+
+    <!-- Calculadora Value Bet -->
+    <section class="card p-4">
+      <h2 class="text-sm font-bold text-emerald-300 mb-2">Calculadora Value Bet</h2>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="text-[11px] text-slate-400 block mb-1">Cuota casa</label>
+          <input id="oddsInput" type="number" step="0.01" value="1.90" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-xs" />
+        </div>
+        <div>
+          <label class="text-[11px] text-slate-400 block mb-1">Tu prob. (%)</label>
+          <input id="probInput" type="number" step="1" value="58" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-xs" />
+        </div>
+      </div>
+      <div id="valueResult" class="mt-3 text-xs p-2.5 rounded-xl bg-slate-900 border border-slate-800"></div>
+    </section>
+
+    <!-- Tabla de Medias -->
+    <section class="card p-4">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-sm font-bold">Medias por Equipo</h2>
+        <span id="seasonBadge" class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300"></span>
+      </div>
+      <div class="overflow-x-auto">
+        <table id="statsTable" class="w-full text-[11px] text-left"></table>
+      </div>
+    </section>
+
+    <!-- Últimos Partidos -->
+    <section id="matchesSection" class="card p-4">
+      <h2 class="text-sm font-bold mb-2">Última Jornada Registrada</h2>
+      <div id="matchesList" class="space-y-2"></div>
+    </section>
+  </main>
+
+  <script>
+    let DATA = null;
+    let CURRENT = 'laliga';
+
+    async function loadData() {
+      try {
+        const res = await fetch('data.json?t=' + Date.now());
+        if (!res.ok) throw new Error('Sin data.json');
+        DATA = await res.json();
+        document.getElementById('updatedAt').textContent = 'Actualizado: ' + (DATA.updated_at || '-');
+        render();
+      } catch (e) {
+        document.getElementById('updatedAt').textContent = 'Ejecuta el robot en GitHub Actions para generar data.json';
+      }
+    }
+
+    function render() {
+      if (!DATA) return;
+      const league = DATA[CURRENT] || { teams: [], matches: [], season: '' };
+      document.getElementById('seasonBadge').textContent = league.season || '';
+
+      const homeSel = document.getElementById('homeSelect');
+      const awaySel = document.getElementById('awaySelect');
+      homeSel.innerHTML = '';
+      awaySel.innerHTML = '';
+
+      if (!league.teams.length) {
+        document.getElementById('predictionBox').innerHTML = '<div class="col-span-2 text-xs text-slate-400">Sin datos disponibles todavía para esta liga.</div>';
+        document.getElementById('statsTable').innerHTML = '';
+        document.getElementById('matchesList').innerHTML = '<p class="text-xs text-slate-400">Sin partidos.</p>';
+        return;
+      }
+
+      league.teams.forEach((t, i) => {
+        homeSel.innerHTML += `<option value="${i}">${t.team}</option>`;
+        awaySel.innerHTML += `<option value="${i}" ${i === 1 ? 'selected' : ''}>${t.team}</option>`;
+      });
+
+      renderPrediction();
+      renderTable(league.teams);
+      renderMatches(league.matches || []);
+    }
+
+    function statCard(label, value, sub = '') {
+      return `<div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+        <div class="text-[10px] text-slate-400">${label}</div>
+        <div class="text-base font-bold text-white">${value}</div>
+        ${sub ? `<div class="text-[10px] text-slate-400">${sub}</div>` : ''}
+      </div>`;
+    }
+
+    function renderPrediction() {
+      const league = DATA[CURRENT];
+      const h = league.teams[document.getElementById('homeSelect').value];
+      const a = league.teams[document.getElementById('awaySelect').value];
+      if (!h || !a) return;
+      const box = document.getElementById('predictionBox');
+
+      if (CURRENT === 'laliga') {
+        const expGoals = ((h.gf + a.gc)/2 + (a.gf + h.gc)/2).toFixed(2);
+        const expCorners = ((h.corners_f + a.corners_c)/2 + (a.corners_f + h.corners_c)/2).toFixed(1);
+        const expFouls = ((h.fouls_f + a.fouls_c)/2 + (a.fouls_f + h.fouls_c)/2).toFixed(1);
+        const expSot = ((h.sot + a.sot)/2 * 2).toFixed(1);
+        const expYellows = (h.yellows + a.yellows).toFixed(1);
+        const over25 = ((h.over25 + a.over25)/2).toFixed(0);
+
+        box.innerHTML =
+          statCard('Goles Esperados', expGoals, `Over 2.5: ${over25}%`) +
+          statCard('Córners Esperados', expCorners, `Ov 9.5: ${((h.over95_c+a.over95_c)/2).toFixed(0)}%`) +
+          statCard('Faltas Esperadas', expFouls) +
+          statCard('Tiros a Puerta', expSot, `Tarjetas: ~${expYellows}`);
+      } else {
+        const hPts = ((h.ppg + a.oppg) / 2).toFixed(1);
+        const aPts = ((a.ppg + h.oppg) / 2).toFixed(1);
+        const total = (parseFloat(hPts) + parseFloat(aPts)).toFixed(1);
+        const diff = (parseFloat(hPts) - parseFloat(aPts)).toFixed(1);
+        box.innerHTML =
+          statCard('Total Puntos Est.', total, `Línea Over/Under`) +
+          statCard('Hándicap Est.', (diff > 0 ? '+' : '') + diff, `${h.team.slice(0,12)}`) +
+          statCard('Puntos Local', hPts) +
+          statCard('Puntos Visitante', aPts);
+      }
+    }
+
+    function renderTable(teams) {
+      const table = document.getElementById('statsTable');
+      if (CURRENT === 'laliga') {
+        table.innerHTML = `<thead class="text-slate-400 border-b border-slate-800">
+          <tr><th class="py-1.5">Equipo</th><th>GF</th><th>GC</th><th>Cór.</th><th>Falt.</th><th>TaP</th></tr>
+        </thead><tbody>` +
+        teams.map(t => `<tr class="border-b border-slate-800/60">
+          <td class="py-1.5 font-medium">${t.team}</td>
+          <td>${t.gf}</td><td>${t.gc}</td><td>${t.corners_f}</td><td>${t.fouls_f}</td><td>${t.sot}</td>
+        </tr>`).join('') + '</tbody>';
+      } else {
+        table.innerHTML = `<thead class="text-slate-400 border-b border-slate-800">
+          <tr><th class="py-1.5">Equipo</th><th>PJ</th><th>PF</th><th>PC</th><th>Total</th></tr>
+        </thead><tbody>` +
+        teams.map(t => `<tr class="border-b border-slate-800/60">
+          <td class="py-1.5 font-medium">${t.team}</td>
+          <td>${t.pj}</td><td>${t.ppg}</td><td>${t.oppg}</td><td class="font-bold text-blue-300">${t.total_avg}</td>
+        </tr>`).join('') + '</tbody>';
+      }
+    }
+
+    function renderMatches(matches) {
+      const list = document.getElementById('matchesList');
+      if (!matches.length) {
+        list.innerHTML = '<p class="text-xs text-slate-400">Sin partidos recientes cargados.</p>';
+        return;
+      }
+      list.innerHTML = matches.map(m => `
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs">
+          <div class="flex justify-between items-center font-semibold">
+            <span>${m.home} vs ${m.away}</span>
+            <span class="text-blue-400">${m.score}</span>
+          </div>
+          <div class="text-[10px] text-slate-400 mt-1 flex flex-wrap gap-x-3">
+            <span>${m.date}</span>
+            ${m.corners ? `<span>Córners: ${m.corners}</span>` : ''}
+            ${m.fouls ? `<span>Faltas: ${m.fouls}</span>` : ''}
+            ${m.sot ? `<span>TaP: ${m.sot}</span>` : ''}
+            ${m.status ? `<span>${m.status}</span>` : ''}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function calcValue() {
+      const odds = parseFloat(document.getElementById('oddsInput').value) || 0;
+      const prob = (parseFloat(document.getElementById('probInput').value) || 0) / 100;
+      const implied = odds > 0 ? (100 / odds).toFixed(1) : 0;
+      const ev = (prob * odds - 1) * 100;
+      const el = document.getElementById('valueResult');
+      if (ev > 0) {
+        el.innerHTML = `<span class="text-emerald-400 font-bold">¡VALOR +${ev.toFixed(1)}%!</span> Cuota implícita de la casa: ${implied}%.`;
+      } else {
+        el.innerHTML = `<span class="text-rose-400 font-bold">Sin valor (${ev.toFixed(1)}%).</span> Cuota implícita de la casa: ${implied}%.`;
+      }
+    }
+
+    document.querySelectorAll('.league-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        CURRENT = btn.dataset.league;
+        document.querySelectorAll('.league-btn').forEach(b => {
+          b.classList.remove('tab-active');
+          b.classList.add('text-slate-300');
+        });
+        btn.classList.add('tab-active');
+        btn.classList.remove('text-slate-300');
+        render();
+      });
+    });
+
+    document.getElementById('homeSelect').addEventListener('change', renderPrediction);
+    document.getElementById('awaySelect').addEventListener('change', renderPrediction);
+    document.getElementById('oddsInput').addEventListener('input', calcValue);
+    document.getElementById('probInput').addEventListener('input', calcValue);
+    document.getElementById('reloadBtn').addEventListener('click', loadData);
+
+    calcValue();
+    loadData();
+  </script>
+</body>
+</html>
