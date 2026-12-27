@@ -1,12 +1,14 @@
 import json
 import io
+import re
 from datetime import datetime, timezone, timedelta
 import requests
 import pandas as pd
 from bs4 import BeautifulSoup
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+    "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
 }
 
 
@@ -38,11 +40,11 @@ def _calc_streak_and_form(results_list, for_list, against_list, n=5):
 
 
 def fetch_laliga():
-    """Descarga datos completos de LaLiga con desglose local/visitante y racha reciente."""
+    """Descarga datos de TODA la temporada de LaLiga con desglose local/visitante y racha reciente."""
     urls = [
-        ("2026-27", "https://www.football-data.co.uk/mmz4281/2627/SP1.csv"),
-        ("2025-26", "https://www.football-data.co.uk/mmz4281/2526/SP1.csv"),
-        ("2024-25", "https://www.football-data.co.uk/mmz4281/2425/SP1.csv"),
+        ("2026-27 (Temp. completa)", "https://www.football-data.co.uk/mmz4281/2627/SP1.csv"),
+        ("2025-26 (Temp. completa)", "https://www.football-data.co.uk/mmz4281/2526/SP1.csv"),
+        ("2024-25 (Temp. completa)", "https://www.football-data.co.uk/mmz4281/2425/SP1.csv"),
     ]
     df = None
     season_used = ""
@@ -50,16 +52,17 @@ def fetch_laliga():
         try:
             r = requests.get(url, headers=HEADERS, timeout=20)
             if r.status_code == 200 and "HomeTeam" in r.text:
-                df = pd.read_csv(io.StringIO(r.text))
-                season_used = season
-                break
+                temp_df = pd.read_csv(io.StringIO(r.text)).dropna(subset=["HomeTeam", "AwayTeam", "FTHG", "FTAG"])
+                if not temp_df.empty:
+                    df = temp_df.reset_index(drop=True)
+                    season_used = season
+                    break
         except Exception as e:
             print(f"LaLiga {season} error: {e}")
 
     if df is None or df.empty:
         return {"season": "No disponible", "teams": [], "matches": [], "error": "No se pudo descargar el CSV."}
 
-    df = df.dropna(subset=["HomeTeam", "AwayTeam", "FTHG", "FTAG"]).reset_index(drop=True)
     teams = sorted(set(df["HomeTeam"].unique()) | set(df["AwayTeam"].unique()))
 
     team_stats = []
@@ -70,6 +73,7 @@ def fetch_laliga():
         if pj == 0:
             continue
 
+        # Promedios de toda la temporada (todos los partidos jugados por el equipo en el CSV)
         gf = (home["FTHG"].sum() + away["FTAG"].sum()) / pj
         gc = (home["FTAG"].sum() + away["FTHG"].sum()) / pj
 
@@ -78,7 +82,7 @@ def fetch_laliga():
         home_gf = (home["FTHG"].sum() / home_pj) if home_pj else gf
         home_gc = (home["FTAG"].sum() / home_pj) if home_pj else gc
         away_gf = (away["FTAG"].sum() / away_pj) if away_pj else gf
-        away_gc = (away["FTHG"].sum() / away_pj) if away_pj else gc
+        away_gc = (away["FTAG"].sum() / away_pj) if away_pj else gc
 
         ht_gf = (safe_col_sum(home, "HTHG") + safe_col_sum(away, "HTAG")) / pj
         ht_gc = (safe_col_sum(home, "HTAG") + safe_col_sum(away, "HTHG")) / pj
@@ -106,18 +110,31 @@ def fetch_laliga():
         btts_list = list((home["FTHG"] > 0) & (home["FTAG"] > 0)) + list((away["FTHG"] > 0) & (away["FTAG"] > 0))
         btts = sum(1 for x in btts_list if x) / pj * 100
 
-        total_corners = list(safe_col_series(home, "HC") + safe_col_series(home, "AC")) + list(safe_col_series(away, "HC") + safe_col_series(away, "AC"))
+        total_corners = list(safe_col_series(home, "HC") + safe_col_series(home, "AC")) + list(
+            safe_col_series(away, "HC") + safe_col_series(away, "AC")
+        )
         over85_c = sum(1 for c in total_corners if c > 8.5) / pj * 100
         over95_c = sum(1 for c in total_corners if c > 9.5) / pj * 100
         over105_c = sum(1 for c in total_corners if c > 10.5) / pj * 100
 
         total_cards_list = (
-            list(safe_col_series(home, "HY") + safe_col_series(home, "AY") + safe_col_series(home, "HR") + safe_col_series(home, "AR"))
-            + list(safe_col_series(away, "HY") + safe_col_series(away, "AY") + safe_col_series(away, "HR") + safe_col_series(away, "AR"))
+            list(
+                safe_col_series(home, "HY")
+                + safe_col_series(home, "AY")
+                + safe_col_series(home, "HR")
+                + safe_col_series(home, "AR")
+            )
+            + list(
+                safe_col_series(away, "HY")
+                + safe_col_series(away, "AY")
+                + safe_col_series(away, "HR")
+                + safe_col_series(away, "AR")
+            )
         )
         cards_total = sum(total_cards_list) / pj
         over45_cards = sum(1 for c in total_cards_list if c > 4.5) / pj * 100
 
+        # Racha reciente de los últimos 5 partidos del equipo (sin alterar la media de temporada)
         t_matches = df[(df["HomeTeam"] == t) | (df["AwayTeam"] == t)]
         res_seq, gf_seq, gc_seq = [], [], []
         for _, mrow in t_matches.iterrows():
@@ -194,6 +211,7 @@ def fetch_laliga():
         })
 
     team_stats.sort(key=lambda x: x["gf"], reverse=True)
+    print(f"LaLiga temporada {season_used}: {len(teams)} equipos, {len(df)} partidos totales.")
     return {
         "season": season_used,
         "teams": team_stats,
@@ -201,8 +219,8 @@ def fetch_laliga():
     }
 
 
-def fetch_laliga_players_recent(days_back=21, min_games=2):
-    """Recopila estadísticas por jugador de LaLiga de los últimos días vía ESPN con mínimo de partidos."""
+def fetch_laliga_players_recent(days_back=90, min_games=1):
+    """Recopila estadísticas por jugador de LaLiga vía ESPN en una ventana amplia de días."""
     stats_acc = {}
     today = datetime.now(timezone.utc)
 
@@ -225,7 +243,9 @@ def fetch_laliga_players_recent(days_back=21, min_games=2):
                     continue
                 data = sr.json()
                 for roster_block in data.get("rosters", []):
-                    team_name = roster_block.get("team", {}).get("shortDisplayName", roster_block.get("team", {}).get("displayName", ""))
+                    team_name = roster_block.get("team", {}).get(
+                        "shortDisplayName", roster_block.get("team", {}).get("displayName", "")
+                    )
                     for entry in roster_block.get("roster", []):
                         name = entry.get("athlete", {}).get("displayName", "")
                         if not name:
@@ -243,9 +263,17 @@ def fetch_laliga_players_recent(days_back=21, min_games=2):
 
                         if name not in stats_acc:
                             stats_acc[name] = {
-                                "name": name, "team": team_name, "g": 0,
-                                "goals": 0, "assists": 0, "shots": 0, "sot": 0,
-                                "fouls_c": 0, "fouls_s": 0, "yellows": 0, "reds": 0
+                                "name": name,
+                                "team": team_name,
+                                "g": 0,
+                                "goals": 0,
+                                "assists": 0,
+                                "shots": 0,
+                                "sot": 0,
+                                "fouls_c": 0,
+                                "fouls_s": 0,
+                                "yellows": 0,
+                                "reds": 0,
                             }
                         p = stats_acc[name]
                         p["team"] = team_name or p.get("team", "")
@@ -517,14 +545,40 @@ def fetch_nba_players_season(max_pages=8, min_games=5):
     return players
 
 
-def _clean_acb_team_entry(name, pj, w, l, ppg, oppg):
-    """Valida rangos razonables en ACB para evitar columnas desplazadas."""
+def _parse_num(val_str):
+    """Convierte números con miles/decimales europeos o anglosajones a float."""
+    if val_str is None:
+        return None
+    s = str(val_str).replace("%", "").replace("+", "").strip()
+    if not s:
+        return None
+    # Si tiene miles con punto (ej. 1.369) y no coma, quitar puntos de miles
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", s):
+        s = s.replace(".", "")
+    else:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _build_acb_entry(name, pj, w, l, raw_pf, raw_pc, streak=""):
+    """Convierte acumulados o promedios a media por partido y valida rangos reales de ACB."""
     if pj <= 0 or w < 0 or l < 0 or (w + l) > pj + 2:
         return None
-    if not (55.0 <= ppg <= 115.0) or not (55.0 <= oppg <= 115.0):
+    if raw_pf is None or raw_pc is None:
         return None
+
+    # Si vienen como puntos totales acumulados en la temporada (ej. 1369 / 13 = 105.3), dividir por PJ
+    ppg = (raw_pf / pj) if raw_pf > 120 else raw_pf
+    oppg = (raw_pc / pj) if raw_pc > 120 else raw_pc
+
+    if not (60.0 <= ppg <= 115.0) or not (60.0 <= oppg <= 115.0):
+        return None
+
     return {
-        "team": name,
+        "team": name.strip(),
         "pj": int(pj),
         "w": int(w),
         "l": int(l),
@@ -534,7 +588,7 @@ def _clean_acb_team_entry(name, pj, w, l, ppg, oppg):
         "home_oppg": round(float(oppg), 1),
         "away_ppg": round(float(ppg), 1),
         "away_oppg": round(float(oppg), 1),
-        "streak": "",
+        "streak": streak,
         "form_pct": round((w / pj) * 100, 1) if pj else 0.0,
         "recent_diff": round(float(ppg - oppg), 2),
         "total_avg": round(float(ppg + oppg), 1),
@@ -543,87 +597,80 @@ def _clean_acb_team_entry(name, pj, w, l, ppg, oppg):
 
 
 def fetch_acb():
-    """Lee la clasificación de la ACB desde Eurobasket/acb.com con validación de columnas."""
+    """Obtiene PF y PC reales por partido de Liga Endesa evitando columnas desplazadas."""
     teams = []
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
-    }
 
+    # 1) Intentar Rincón del Manager (suele exponer PJ, V, D, PF, PC acumulados limpios en tabla HTML)
     try:
-        url_eb = "https://www.eurobasket.com/Spain/basketball-Liga-Endesa-Standings.aspx"
-        r = requests.get(url_eb, headers=headers, timeout=20)
-        print(f"ACB Eurobasket HTTP: {r.status_code}, bytes: {len(r.text)}")
+        r = requests.get("https://www.rincondelmanager.com/smgr/clasificacion.php", headers=HEADERS, timeout=20)
+        print(f"ACB RDM HTTP: {r.status_code}, bytes: {len(r.text)}")
         if r.status_code == 200:
             soup = BeautifulSoup(r.text, "html.parser")
             for table in soup.find_all("table"):
-                rows = table.find_all("tr")
-                if len(rows) < 12:
-                    continue
-                for row in rows:
+                parsed = []
+                for row in table.find_all("tr")[1:]:
                     cols = [c.get_text(" ", strip=True) for c in row.find_all(["td", "th"])]
-                    if len(cols) >= 8 and cols[0].replace(".", "").isdigit():
-                        try:
-                            name = cols[1]
-                            pj = int(cols[2])
-                            w = int(cols[3])
-                            l = int(cols[4])
-                            floats = []
-                            for x in cols[5:]:
-                                x_clean = x.replace(",", ".")
-                                try:
-                                    val = float(x_clean)
-                                    if 55.0 <= val <= 115.0:
-                                        floats.append(val)
-                                except ValueError:
-                                    pass
-                            ppg = floats[0] if len(floats) >= 1 else 0.0
-                            oppg = floats[1] if len(floats) >= 2 else 0.0
-                            item = _clean_acb_team_entry(name, pj, w, l, ppg, oppg)
+                    if len(cols) >= 8:
+                        name = cols[1]
+                        pj_v = _parse_num(cols[2])
+                        w_v = _parse_num(cols[3])
+                        l_v = _parse_num(cols[4])
+                        pf_v = _parse_num(cols[6])
+                        pc_v = _parse_num(cols[7])
+                        if pj_v and w_v is not None and l_v is not None:
+                            item = _build_acb_entry(name, int(pj_v), int(w_v), int(l_v), pf_v, pc_v)
                             if item:
-                                teams.append(item)
-                        except ValueError:
-                            continue
-                if len(teams) >= 10:
+                                parsed.append(item)
+                if len(parsed) >= 12:
+                    teams = parsed
                     break
     except Exception as e:
-        print(f"ACB Eurobasket error: {e}")
+        print(f"ACB RDM error: {e}")
 
+    # 2) Respaldo: Eurobasket mapeando columnas por cabecera en lugar de asumir posiciones fijas
     if not teams:
         try:
-            url_acb = "https://www.acb.com/resultados-clasificacion/ver"
-            r = requests.get(url_acb, headers=headers, timeout=20)
-            print(f"ACB oficial HTTP: {r.status_code}, bytes: {len(r.text)}")
+            url_eb = "https://www.eurobasket.com/Spain/basketball-Liga-Endesa-Standings.aspx"
+            r = requests.get(url_eb, headers=HEADERS, timeout=20)
+            print(f"ACB Eurobasket HTTP: {r.status_code}, bytes: {len(r.text)}")
             if r.status_code == 200:
                 soup = BeautifulSoup(r.text, "html.parser")
-                table = soup.find("table")
-                if table:
-                    for row in table.find_all("tr")[1:]:
+                for table in soup.find_all("table"):
+                    rows = table.find_all("tr")
+                    if len(rows) < 12:
+                        continue
+                    headers_row = [c.get_text(" ", strip=True).lower() for c in rows[0].find_all(["th", "td"])]
+                    idx_pf = next((i for i, h in enumerate(headers_row) if h in ("pf", "pts", "ppg", "for")), -1)
+                    idx_pa = next((i for i, h in enumerate(headers_row) if h in ("pa", "pc", "oppg", "against", "opp")), -1)
+                    if idx_pf == -1 or idx_pa == -1:
+                        continue
+
+                    parsed = []
+                    for row in rows[1:]:
                         cols = [c.get_text(" ", strip=True) for c in row.find_all(["td", "th"])]
-                        if len(cols) >= 7:
-                            try:
-                                name = cols[1]
-                                pj = int(cols[2])
-                                w = int(cols[3])
-                                l = int(cols[4])
-                                pf = float(cols[5].replace(",", "."))
-                                pc = float(cols[6].replace(",", "."))
-                                ppg = (pf / pj) if pj else 0.0
-                                oppg = (pc / pj) if pj else 0.0
-                                item = _clean_acb_team_entry(name, pj, w, l, ppg, oppg)
+                        if len(cols) > max(4, idx_pf, idx_pa) and cols[0].replace(".", "").isdigit():
+                            name = cols[1]
+                            pj_v = _parse_num(cols[2])
+                            w_v = _parse_num(cols[3])
+                            l_v = _parse_num(cols[4])
+                            pf_v = _parse_num(cols[idx_pf])
+                            pc_v = _parse_num(cols[idx_pa])
+                            if pj_v and w_v is not None and l_v is not None:
+                                item = _build_acb_entry(name, int(pj_v), int(w_v), int(l_v), pf_v, pc_v)
                                 if item:
-                                    teams.append(item)
-                            except ValueError:
-                                continue
+                                    parsed.append(item)
+                    if len(parsed) >= 12:
+                        teams = parsed
+                        break
         except Exception as e:
-            print(f"ACB oficial error: {e}")
+            print(f"ACB Eurobasket error: {e}")
 
     print(f"ACB equipos encontrados: {len(teams)}")
     return {
         "season": "Liga Endesa",
         "teams": teams,
         "matches": [],
-        "note": "" if teams else "No se pudo leer la tabla de ACB automáticamente."
+        "note": "" if teams else "No se pudo leer la tabla de ACB con columnas fiables.",
     }
 
 
@@ -631,7 +678,7 @@ def main():
     output = {
         "updated_at": datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC"),
         "laliga": fetch_laliga(),
-        "laliga_players": fetch_laliga_players_recent(days_back=21, min_games=2),
+        "laliga_players": fetch_laliga_players_recent(days_back=90, min_games=1),
         "nba": fetch_nba(),
         "nba_players": fetch_nba_players_season(max_pages=8, min_games=5),
         "acb": fetch_acb(),
