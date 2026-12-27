@@ -193,3 +193,32 @@ def fetch_acb():
                                 "ppg": ppg,
                                 "oppg": oppg,
                                 "total_avg": round(ppg + oppg, 1),
+"diff": round(ppg - oppg, 1),
+                            })
+                        except ValueError:
+                            continue
+    except Exception as e:
+        print(f"ACB error: {e}")
+
+    return {
+        "season": "Liga Endesa",
+        "teams": teams,
+        "matches": [],
+        "note": "Si ACB aparece vacío, acb.com ha cambiado el formato HTML o bloqueado temporalmente el acceso automático."
+    }
+
+
+def main():
+    output = {
+        "updated_at": datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC"),
+        "laliga": fetch_laliga(),
+        "nba": fetch_nba(),
+        "acb": fetch_acb(),
+    }
+    with open("data.json", "w", encoding="utf-8") as f:
+        json.dump(output, f, ensure_ascii=False, indent=2)
+    print("data.json actualizado correctamente.")
+
+
+if __name__ == "__main__":
+    main()
