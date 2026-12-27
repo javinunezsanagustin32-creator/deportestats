@@ -32,7 +32,10 @@
   <main class="max-w-lg mx-auto px-4 mt-4 space-y-4">
     <!-- Predictor de Partido -->
     <section class="card p-4">
-      <h2 class="text-sm font-bold text-blue-300 mb-3">Predictor / Comparador de Partido</h2>
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-sm font-bold text-blue-300">Predictor / Comparador de Partido</h2>
+        <span class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300">Casa/Fuera + Racha</span>
+      </div>
       <div class="grid grid-cols-2 gap-2">
         <div>
           <label class="text-[11px] text-slate-400 block mb-1">Local</label>
@@ -44,6 +47,12 @@
         </div>
       </div>
       <div id="predictionBox" class="mt-4 grid grid-cols-2 gap-2"></div>
+      <div id="formSummary" class="mt-2.5 text-[11px] text-slate-300 bg-slate-900/80 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2">
+        <span id="formText">Racha y forma...</span>
+        <button id="sendProbBtn" class="shrink-0 text-[10px] font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 px-2.5 py-1 rounded-lg">
+          Usar prob. local
+        </button>
+      </div>
     </section>
 
     <!-- Calculadora Value Bet -->
@@ -96,8 +105,14 @@
   <script>
     let DATA = null;
     let CURRENT = 'laliga';
+    let ESTIMATED_HOME_PROB = 55;
 
     const n = (v, dec = 1) => (typeof v === 'number' && !isNaN(v)) ? v.toFixed(dec) : '0';
+
+    function logisticWinProb(diff, scale = 7.5) {
+      const p = 1 / (1 + Math.exp(-diff / scale));
+      return Math.max(5, Math.min(95, Math.round(p * 100)));
+    }
 
     async function loadData() {
       try {
@@ -123,6 +138,7 @@
 
       if (!league.teams.length) {
         document.getElementById('predictionBox').innerHTML = '<div class="col-span-2 text-xs text-slate-400">Sin datos disponibles todavía para esta liga.</div>';
+        document.getElementById('formText').textContent = 'Sin datos de racha.';
         document.getElementById('statsTable').innerHTML = '';
         document.getElementById('matchesList').innerHTML = '<p class="text-xs text-slate-400">Sin partidos.</p>';
       } else {
@@ -155,7 +171,20 @@
       const box = document.getElementById('predictionBox');
 
       if (CURRENT === 'laliga') {
-        const expGoals = ((h.gf + a.gc) / 2 + (a.gf + h.gc) / 2).toFixed(2);
+        const hAtt = h.home_gf ?? h.gf;
+        const hDef = h.home_gc ?? h.gc;
+        const aAtt = a.away_gf ?? a.gf;
+        const aDef = a.away_gc ?? a.gc;
+
+        const hStreakAdj = (h.recent_diff || 0) * 0.15;
+        const aStreakAdj = (a.recent_diff || 0) * 0.15;
+
+        const expHomeGoals = Math.max(0.2, ((hAtt + aDef) / 2) + hStreakAdj);
+        const expAwayGoals = Math.max(0.2, ((aAtt + hDef) / 2) + aStreakAdj);
+        const expGoals = (expHomeGoals + expAwayGoals).toFixed(2);
+        const goalDiff = expHomeGoals - expAwayGoals;
+        ESTIMATED_HOME_PROB = logisticWinProb(goalDiff, 1.15);
+
         const expHT = (((h.ht_gf || 0) + (a.ht_gc || 0)) / 2 + ((a.ht_gf || 0) + (h.ht_gc || 0)) / 2).toFixed(2);
         const expCorners = ((h.corners_f + a.corners_c) / 2 + (a.corners_f + h.corners_c) / 2).toFixed(1);
         const expFouls = ((h.fouls_f + a.fouls_c) / 2 + (a.fouls_f + h.fouls_c) / 2).toFixed(1);
@@ -175,22 +204,40 @@
         const ov45cards = (((h.over45_cards || 0) + (a.over45_cards || 0)) / 2).toFixed(0);
 
         box.innerHTML =
-          statCard('Goles Esperados', expGoals, `Ov1.5: ${ov15}% · Ov2.5: ${ov25}% · Ov3.5: ${ov35}%`, 'text-blue-300') +
-          statCard('Ambos Marcan / HT', `${btts}%`, `Goles 1ª parte est.: ${expHT}`) +
+          statCard('Goles Esperados', expGoals, `${expHomeGoals.toFixed(2)} vs ${expAwayGoals.toFixed(2)} · Ov2.5: ${ov25}%`, 'text-blue-300') +
+          statCard('Prob. Local Est.', `${ESTIMATED_HOME_PROB}%`, `Ov1.5: ${ov15}% · Ov3.5: ${ov35}% · BTTS: ${btts}%`, 'text-emerald-300') +
           statCard('Córners Esperados', expCorners, `Ov8.5: ${ov85c}% · Ov9.5: ${ov95c}% · Ov10.5: ${ov105c}%`) +
           statCard('Tarjetas Totales Est.', expCards.toFixed(1), `Amarillas: ~${expYellows} · Rojas: ~${expReds} · Ov4.5: ${ov45cards}%`, 'text-amber-300') +
-          statCard('Tiros / A Puerta', `${expSot} TaP`, `Tiros totales est.: ${expShots}`) +
+          statCard('Tiros / A Puerta', `${expSot} TaP`, `Tiros totales est.: ${expShots} · HT: ${expHT}`) +
           statCard('Faltas Esperadas', expFouls, `${h.team.slice(0,9)}: ${h.fouls_f} · ${a.team.slice(0,9)}: ${a.fouls_f}`);
+
+        document.getElementById('formText').innerHTML =
+          `<strong>${h.team}</strong>: racha <code>${h.streak || '-'}</code> (dif. rec. ${h.recent_diff >= 0 ? '+' : ''}${h.recent_diff ?? 0}) · ` +
+          `<strong>${a.team}</strong>: racha <code>${a.streak || '-'}</code> (dif. rec. ${a.recent_diff >= 0 ? '+' : ''}${a.recent_diff ?? 0})`;
       } else {
-        const hPts = ((h.ppg + a.oppg) / 2).toFixed(1);
-        const aPts = ((a.ppg + h.oppg) / 2).toFixed(1);
-        const total = (parseFloat(hPts) + parseFloat(aPts)).toFixed(1);
-        const diff = (parseFloat(hPts) - parseFloat(aPts)).toFixed(1);
+        const hAtt = h.home_ppg ?? h.ppg;
+        const hDef = h.home_oppg ?? h.oppg;
+        const aAtt = a.away_ppg ?? a.ppg;
+        const aDef = a.away_oppg ?? a.oppg;
+
+        const hStreakAdj = (h.recent_diff || 0) * 0.2;
+        const aStreakAdj = (a.recent_diff || 0) * 0.2;
+
+        const hPts = ((hAtt + aDef) / 2) + hStreakAdj;
+        const aPts = ((aAtt + hDef) / 2) + aStreakAdj;
+        const total = (hPts + aPts).toFixed(1);
+        const diff = (hPts - aPts).toFixed(1);
+        ESTIMATED_HOME_PROB = logisticWinProb(parseFloat(diff), 7.5);
+
         box.innerHTML =
           statCard('Total Puntos Est.', total, `Línea Over/Under`, 'text-blue-300') +
-          statCard('Hándicap Est.', (diff > 0 ? '+' : '') + diff, `${h.team.slice(0, 14)}`) +
-          statCard('Puntos Local', hPts, `Media PF: ${h.ppg} · PC rival: ${a.oppg}`) +
-          statCard('Puntos Visitante', aPts, `Media PF: ${a.ppg} · PC rival: ${h.oppg}`);
+          statCard('Hándicap Est.', (parseFloat(diff) > 0 ? '+' : '') + diff, `Prob. local est.: ${ESTIMATED_HOME_PROB}%`) +
+          statCard('Puntos Local', hPts.toFixed(1), `Casa PF: ${hAtt} · Rival Fuera PC: ${aDef}`) +
+          statCard('Puntos Visitante', aPts.toFixed(1), `Fuera PF: ${aAtt} · Rival Casa PC: ${hDef}`);
+
+        document.getElementById('formText').innerHTML =
+          `<strong>${h.team}</strong>: racha <code>${h.streak || '-'}</code> (${h.form_pct ?? 0}%) · ` +
+          `<strong>${a.team}</strong>: racha <code>${a.streak || '-'}</code> (${a.form_pct ?? 0}%)`;
       }
     }
 
@@ -255,7 +302,7 @@
             <div class="flex justify-between items-center">
               <div>
                 <div class="text-xs font-bold text-white">${p.name}</div>
-                <div class="text-[10px] text-slate-400">${p.team} · ${p.games} PJ (últ. 60d)</div>
+                <div class="text-[10px] text-slate-400">${p.team} · ${p.games} PJ (temp.)</div>
               </div>
               <div class="text-right">
                 <div class="text-xs font-bold text-blue-300">${n(p.sot, 2)} TaP</div>
@@ -304,6 +351,7 @@
         table.innerHTML = `<thead class="text-slate-400 border-b border-slate-800">
           <tr>
             <th class="py-1.5 pr-2">Equipo</th>
+            <th class="px-1.5">Racha</th>
             <th class="px-1.5">GF</th>
             <th class="px-1.5">GC</th>
             <th class="px-1.5">BTTS</th>
@@ -317,6 +365,7 @@
         </thead><tbody>` +
         teams.map(t => `<tr class="border-b border-slate-800/60">
           <td class="py-1.5 pr-2 font-medium">${t.team}</td>
+          <td class="px-1.5 text-[10px] text-emerald-300">${t.streak || '-'}</td>
           <td class="px-1.5">${t.gf}</td>
           <td class="px-1.5">${t.gc}</td>
           <td class="px-1.5">${t.btts ?? '-'}%</td>
@@ -329,11 +378,13 @@
         </tr>`).join('') + '</tbody>';
       } else {
         table.innerHTML = `<thead class="text-slate-400 border-b border-slate-800">
-          <tr><th class="py-1.5">Equipo</th><th>PJ</th><th>PF</th><th>PC</th><th>Total</th></tr>
+          <tr><th class="py-1.5">Equipo</th><th>PJ</th><th>Racha</th><th>PF</th><th>PC</th><th>Total</th></tr>
         </thead><tbody>` +
         teams.map(t => `<tr class="border-b border-slate-800/60">
           <td class="py-1.5 font-medium">${t.team}</td>
-          <td>${t.pj}</td><td>${t.ppg}</td><td>${t.oppg}</td><td class="font-bold text-blue-300">${t.total_avg}</td>
+          <td>${t.pj}</td>
+          <td class="text-[10px] text-emerald-300">${t.streak || '-'}</td>
+          <td>${t.ppg}</td><td>${t.oppg}</td><td class="font-bold text-blue-300">${t.total_avg}</td>
         </tr>`).join('') + '</tbody>';
       }
     }
@@ -391,6 +442,10 @@
 
     document.getElementById('homeSelect').addEventListener('change', renderPrediction);
     document.getElementById('awaySelect').addEventListener('change', renderPrediction);
+    document.getElementById('sendProbBtn').addEventListener('click', () => {
+      document.getElementById('probInput').value = ESTIMATED_HOME_PROB;
+      calcValue();
+    });
     document.getElementById('playerSearch').addEventListener('input', renderPlayers);
     document.getElementById('playerSort').addEventListener('change', renderPlayers);
     document.getElementById('oddsInput').addEventListener('input', calcValue);
