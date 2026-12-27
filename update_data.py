@@ -192,4 +192,4 @@ def fetch_acb():
                                 "l": l,
                                 "ppg": ppg,
                                 "oppg": oppg,
-                                "total_avg": round(ppg + oppg,
+                                "total_avg": round(ppg + oppg, 1),
