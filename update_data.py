@@ -159,8 +159,8 @@ def fetch_laliga():
     }
 
 
-def fetch_laliga_players_recent(days_back=21):
-    """Recopila estadísticas recientes por jugador de LaLiga (goles, tiros, tiros a puerta, faltas, tarjetas) via ESPN."""
+def fetch_laliga_players_recent(days_back=60):
+    """Recopila estadísticas por jugador de LaLiga (goles, tiros, tiros a puerta, faltas, tarjetas) via ESPN."""
     stats_acc = {}
     today = datetime.now(timezone.utc)
 
@@ -311,7 +311,7 @@ def _parse_made_att(val):
 
 
 def fetch_nba_players_recent(days_back=7):
-    """Promedia stats completas de los últimos partidos NBA via ESPN (PTS, FG, 3PT, FT, REB, AST, STL, BLK, TO, PF, PRA)."""
+    """Respaldo: promedia stats de los últimos partidos NBA via ESPN."""
     stats_acc = {}
     today = datetime.now(timezone.utc)
 
@@ -407,7 +407,117 @@ def fetch_nba_players_recent(days_back=7):
             "pra": round(pts + reb + ast, 1),
         })
     players.sort(key=lambda x: x["pts"], reverse=True)
-    print(f"NBA jugadores encontrados: {len(players)}")
+    print(f"NBA jugadores encontrados (respaldo 7d): {len(players)}")
+    return players
+
+
+def fetch_nba_players_season(max_pages=8):
+    """Obtiene las medias reales de TODA la temporada NBA desde ESPN (statistics/byathlete)."""
+    base_url = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/statistics/byathlete"
+    players = []
+    seen = set()
+
+    for page in range(1, max_pages + 1):
+        params = {
+            "region": "us",
+            "lang": "en",
+            "contentorigin": "espn",
+            "isqualified": "false",
+            "page": page,
+            "limit": 50,
+            "sort": "offensive.avgPoints:desc",
+        }
+        try:
+            r = requests.get(base_url, params=params, headers=HEADERS, timeout=20)
+            if r.status_code != 200:
+                print(f"NBA season page {page} HTTP {r.status_code}")
+                break
+            data = r.json()
+            categories = data.get("categories", [])
+            if not categories:
+                break
+
+            cat_names = {}
+            for ci, cat in enumerate(categories):
+                cname = cat.get("name", "")
+                for si, label in enumerate(cat.get("names", [])):
+                    cat_names[(cname, label)] = (ci, si)
+
+            def get_val(cats, cname, key, default=0.0):
+                pos = cat_names.get((cname, key))
+                if not pos:
+                    return default
+                ci, si = pos
+                try:
+                    return float(cats[ci].get("totals", [])[si])
+                except (IndexError, ValueError, TypeError):
+                    return default
+
+            athletes = data.get("athletes", [])
+            if not athletes:
+                break
+
+            for item in athletes:
+                ath = item.get("athlete", {})
+                name = ath.get("displayName", "")
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+
+                team_short = ath.get("teamShortName") or ath.get("teamName") or ""
+                cats = item.get("categories", [])
+
+                g = int(get_val(cats, "general", "gamesPlayed", 0))
+                if g < 1:
+                    continue
+
+                pts = round(get_val(cats, "offensive", "avgPoints"), 1)
+                fgm = round(get_val(cats, "offensive", "avgFieldGoalsMade"), 1)
+                fga = round(get_val(cats, "offensive", "avgFieldGoalsAttempted"), 1)
+                t3m = round(get_val(cats, "offensive", "avgThreePointFieldGoalsMade"), 1)
+                t3a = round(get_val(cats, "offensive", "avgThreePointFieldGoalsAttempted"), 1)
+                ftm = round(get_val(cats, "offensive", "avgFreeThrowsMade"), 1)
+                fta = round(get_val(cats, "offensive", "avgFreeThrowsAttempted"), 1)
+                reb = round(get_val(cats, "general", "avgRebounds"), 1)
+                ast = round(get_val(cats, "offensive", "avgAssists"), 1)
+                stl = round(get_val(cats, "defensive", "avgSteals"), 1)
+                blk = round(get_val(cats, "defensive", "avgBlocks"), 1)
+                to = round(get_val(cats, "offensive", "avgTurnovers"), 1)
+                pf = round(get_val(cats, "general", "avgFouls"), 1)
+
+                players.append({
+                    "name": name,
+                    "team": team_short,
+                    "games": g,
+                    "pts": pts,
+                    "fgm": fgm,
+                    "fga": fga,
+                    "t3m": t3m,
+                    "t3a": t3a,
+                    "ftm": ftm,
+                    "fta": fta,
+                    "reb": reb,
+                    "ast": ast,
+                    "stl": stl,
+                    "blk": blk,
+                    "to": to,
+                    "pf": pf,
+                    "pra": round(pts + reb + ast, 1),
+                })
+
+            pag = data.get("pagination", {})
+            if page >= pag.get("pages", 1):
+                break
+        except Exception as e:
+            print(f"NBA season page {page} error: {e}")
+            break
+
+    print(f"NBA jugadores temporada encontrados: {len(players)}")
+    if not players:
+        print("Respaldo: usando últimos 7 días NBA...")
+        return fetch_nba_players_recent(7)
+
+    players.sort(key=lambda x: x["pts"], reverse=True)
     return players
 
 
@@ -515,9 +625,9 @@ def main():
     output = {
         "updated_at": datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC"),
         "laliga": fetch_laliga(),
-        "laliga_players": fetch_laliga_players_recent(21),
+        "laliga_players": fetch_laliga_players_recent(60),
         "nba": fetch_nba(),
-        "nba_players": fetch_nba_players_recent(7),
+        "nba_players": fetch_nba_players_season(8),
         "acb": fetch_acb(),
     }
     with open("data.json", "w", encoding="utf-8") as f:
