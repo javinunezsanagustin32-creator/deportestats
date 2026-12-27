@@ -1,6 +1,6 @@
 import json
 import io
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import requests
 import pandas as pd
 from bs4 import BeautifulSoup
@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 }
+
 
 def fetch_laliga():
     """Descarga datos reales de LaLiga desde football-data.co.uk (goles, tiros, córners, faltas, tarjetas)."""
@@ -162,6 +163,87 @@ def fetch_nba():
     }
 
 
+def fetch_nba_players_recent(days_back=7):
+    """Promedia puntos, triples y tiros de campo de los últimos partidos NBA via ESPN."""
+    stats_acc = {}
+    today = datetime.now(timezone.utc)
+
+    for d in range(1, days_back + 1):
+        date_str = (today - timedelta(days=d)).strftime("%Y%m%d")
+        sb_url = f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={date_str}"
+        try:
+            sb = requests.get(sb_url, headers=HEADERS, timeout=15).json()
+            for ev in sb.get("events", []):
+                status = ev.get("status", {}).get("type", {}).get("name", "")
+                if "FINAL" not in status.upper():
+                    continue
+                ev_id = ev.get("id")
+                sum_url = f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={ev_id}"
+                data = requests.get(sum_url, headers=HEADERS, timeout=15).json()
+                for team_box in data.get("boxscore", {}).get("players", []):
+                    team_name = team_box.get("team", {}).get("shortDisplayName", "")
+                    stat_blocks = team_box.get("statistics", [])
+                    if not stat_blocks:
+                        continue
+                    labels = stat_blocks[0].get("labels", [])
+                    idx_pts = labels.index("PTS") if "PTS" in labels else -1
+                    idx_fg = labels.index("FG") if "FG" in labels else -1
+                    idx_3pt = labels.index("3PT") if "3PT" in labels else -1
+                    idx_reb = labels.index("REB") if "REB" in labels else -1
+                    idx_ast = labels.index("AST") if "AST" in labels else -1
+
+                    for ath in stat_blocks[0].get("athletes", []):
+                        name = ath.get("athlete", {}).get("displayName", "")
+                        s = ath.get("stats", [])
+                        if not name or not s or len(s) <= max(idx_pts, idx_fg, idx_3pt):
+                            continue
+                        try:
+                            pts = float(s[idx_pts]) if idx_pts >= 0 else 0
+                            fg_m, fg_a = map(float, s[idx_fg].split("-")) if idx_fg >= 0 and "-" in s[idx_fg] else (0, 0)
+                            t_m, t_a = map(float, s[idx_3pt].split("-")) if idx_3pt >= 0 and "-" in s[idx_3pt] else (0, 0)
+                            reb = float(s[idx_reb]) if idx_reb >= 0 else 0
+                            ast = float(s[idx_ast]) if idx_ast >= 0 else 0
+                        except ValueError:
+                            continue
+
+                        if name not in stats_acc:
+                            stats_acc[name] = {
+                                "name": name, "team": team_name, "g": 0,
+                                "pts": 0, "fgm": 0, "fga": 0, "3pm": 0, "3pa": 0, "reb": 0, "ast": 0
+                            }
+                        p = stats_acc[name]
+                        p["g"] += 1
+                        p["pts"] += pts
+                        p["fgm"] += fg_m
+                        p["fga"] += fg_a
+                        p["3pm"] += t_m
+                        p["3pa"] += t_a
+                        p["reb"] += reb
+                        p["ast"] += ast
+        except Exception as e:
+            print(f"NBA players {date_str} error: {e}")
+
+    players = []
+    for p in stats_acc.values():
+        g = p["g"]
+        if g < 2:
+            continue
+        players.append({
+            "name": p["name"],
+            "team": p["team"],
+            "games": g,
+            "pts": round(p["pts"] / g, 1),
+            "fgm": round(p["fgm"] / g, 1),
+            "fga": round(p["fga"] / g, 1),
+            "t3m": round(p["3pm"] / g, 1),
+            "t3a": round(p["3pa"] / g, 1),
+            "reb": round(p["reb"] / g, 1),
+            "ast": round(p["ast"] / g, 1),
+        })
+    players.sort(key=lambda x: x["pts"], reverse=True)
+    return players
+
+
 def fetch_acb():
     """Lee la clasificación de la ACB desde Eurobasket/acb.com con diagnóstico."""
     teams = []
@@ -262,11 +344,14 @@ def fetch_acb():
         "matches": [],
         "note": "" if teams else "No se pudo leer la tabla de ACB automáticamente (revisa el log en Actions)."
     }
+
+
 def main():
     output = {
         "updated_at": datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC"),
         "laliga": fetch_laliga(),
         "nba": fetch_nba(),
+        "nba_players": fetch_nba_players_recent(7),
         "acb": fetch_acb(),
     }
     with open("data.json", "w", encoding="utf-8") as f:
