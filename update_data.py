@@ -39,33 +39,39 @@ def _calc_streak_and_form(results_list, for_list, against_list, n=5):
     return streak_str, form_pct, recent_diff
 
 
-def fetch_laliga():
-    """Descarga datos de TODA la temporada de LaLiga con desglose local/visitante y racha reciente."""
-    urls = [
-        ("2026-27 (Temp. completa)", "https://www.football-data.co.uk/mmz4281/2627/SP1.csv"),
-        ("2025-26 (Temp. completa)", "https://www.football-data.co.uk/mmz4281/2526/SP1.csv"),
-        ("2024-25 (Temp. completa)", "https://www.football-data.co.uk/mmz4281/2425/SP1.csv"),
-    ]
+def _fetch_football_league(league_label, csv_codes):
+    """Descarga datos de toda la temporada desde football-data.co.uk con desglose local/visitante y racha."""
+    seasons = ["2627", "2526", "2425"]
+    season_labels = {
+        "2627": "2026-27 (Temp. completa)",
+        "2526": "2025-26 (Temp. completa)",
+        "2425": "2024-25 (Temp. completa)",
+    }
     df = None
     season_used = ""
-    for season, url in urls:
-        try:
-            r = requests.get(url, headers=HEADERS, timeout=20)
-            if r.status_code == 200 and "HomeTeam" in r.text:
-                temp_df = pd.read_csv(io.StringIO(r.text)).dropna(subset=["HomeTeam", "AwayTeam", "FTHG", "FTAG"])
-                if not temp_df.empty:
-                    df = temp_df.reset_index(drop=True)
-                    season_used = season
-                    break
-        except Exception as e:
-            print(f"LaLiga {season} error: {e}")
+
+    for code in csv_codes:
+        for s in seasons:
+            url = f"https://www.football-data.co.uk/mmz4281/{s}/{code}.csv"
+            try:
+                r = requests.get(url, headers=HEADERS, timeout=20)
+                if r.status_code == 200 and "HomeTeam" in r.text:
+                    temp_df = pd.read_csv(io.StringIO(r.text)).dropna(subset=["HomeTeam", "AwayTeam", "FTHG", "FTAG"])
+                    if not temp_df.empty:
+                        df = temp_df.reset_index(drop=True)
+                        season_used = season_labels.get(s, s)
+                        break
+            except Exception as e:
+                print(f"{league_label} {s} ({code}) error: {e}")
+        if df is not None and not df.empty:
+            break
 
     if df is None or df.empty:
         return {"season": "No disponible", "teams": [], "matches": [], "error": "No se pudo descargar el CSV."}
 
     teams = sorted(set(df["HomeTeam"].unique()) | set(df["AwayTeam"].unique()))
-
     team_stats = []
+
     for t in teams:
         home = df[df["HomeTeam"] == t]
         away = df[df["AwayTeam"] == t]
@@ -73,7 +79,6 @@ def fetch_laliga():
         if pj == 0:
             continue
 
-        # Promedios de toda la temporada (todos los partidos jugados por el equipo en el CSV)
         gf = (home["FTHG"].sum() + away["FTAG"].sum()) / pj
         gc = (home["FTAG"].sum() + away["FTHG"].sum()) / pj
 
@@ -134,7 +139,6 @@ def fetch_laliga():
         cards_total = sum(total_cards_list) / pj
         over45_cards = sum(1 for c in total_cards_list if c > 4.5) / pj * 100
 
-        # Racha reciente de los últimos 5 partidos del equipo (sin alterar la media de temporada)
         t_matches = df[(df["HomeTeam"] == t) | (df["AwayTeam"] == t)]
         res_seq, gf_seq, gc_seq = [], [], []
         for _, mrow in t_matches.iterrows():
@@ -211,7 +215,7 @@ def fetch_laliga():
         })
 
     team_stats.sort(key=lambda x: x["gf"], reverse=True)
-    print(f"LaLiga temporada {season_used}: {len(teams)} equipos, {len(df)} partidos totales.")
+    print(f"{league_label} {season_used}: {len(teams)} equipos, {len(df)} partidos totales.")
     return {
         "season": season_used,
         "teams": team_stats,
@@ -219,14 +223,22 @@ def fetch_laliga():
     }
 
 
-def fetch_laliga_players_recent(days_back=90, min_games=1):
-    """Recopila estadísticas por jugador de LaLiga vía ESPN en una ventana amplia de días."""
+def fetch_laliga():
+    return _fetch_football_league("LaLiga", ["SP1"])
+
+
+def fetch_premier():
+    return _fetch_football_league("Premier League", ["E0"])
+
+
+def _fetch_football_players_espn(league_label, sport_slug, days_back=90, min_games=1):
+    """Recopila estadísticas por jugador desde ESPN en una ventana amplia de días."""
     stats_acc = {}
     today = datetime.now(timezone.utc)
 
     for d in range(1, days_back + 1):
         date_str = (today - timedelta(days=d)).strftime("%Y%m%d")
-        sb_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/scoreboard?dates={date_str}"
+        sb_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{sport_slug}/scoreboard?dates={date_str}"
         try:
             r = requests.get(sb_url, headers=HEADERS, timeout=15)
             if r.status_code != 200:
@@ -237,7 +249,7 @@ def fetch_laliga_players_recent(days_back=90, min_games=1):
                 if "FINAL" not in status.upper() and "FULL_TIME" not in status.upper():
                     continue
                 ev_id = ev.get("id")
-                sum_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/esp.1/summary?event={ev_id}"
+                sum_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{sport_slug}/summary?event={ev_id}"
                 sr = requests.get(sum_url, headers=HEADERS, timeout=15)
                 if sr.status_code != 200:
                     continue
@@ -287,7 +299,7 @@ def fetch_laliga_players_recent(days_back=90, min_games=1):
                         p["yellows"] += float(st_map.get("yellowCards", 0) or 0)
                         p["reds"] += float(st_map.get("redCards", 0) or 0)
         except Exception as e:
-            print(f"LaLiga players {date_str} error: {e}")
+            print(f"{league_label} players {date_str} error: {e}")
 
     players = []
     for p in stats_acc.values():
@@ -308,8 +320,16 @@ def fetch_laliga_players_recent(days_back=90, min_games=1):
             "reds": round(p["reds"] / g, 2),
         })
     players.sort(key=lambda x: (x["sot"], x["shots"], x["goals"]), reverse=True)
-    print(f"LaLiga jugadores encontrados (últ. {days_back}d, min {min_games} PJ): {len(players)}")
+    print(f"{league_label} jugadores encontrados (últ. {days_back}d, min {min_games} PJ): {len(players)}")
     return players
+
+
+def fetch_laliga_players_recent(days_back=90, min_games=1):
+    return _fetch_football_players_espn("LaLiga", "esp.1", days_back=days_back, min_games=min_games)
+
+
+def fetch_premier_players_recent(days_back=90, min_games=1):
+    return _fetch_football_players_espn("Premier League", "eng.1", days_back=days_back, min_games=min_games)
 
 
 def _extract_splits_home_away(entry, fallback_ppg, fallback_oppg):
@@ -552,7 +572,6 @@ def _parse_num(val_str):
     s = str(val_str).replace("%", "").replace("+", "").strip()
     if not s:
         return None
-    # Si tiene miles con punto (ej. 1.369) y no coma, quitar puntos de miles
     if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", s):
         s = s.replace(".", "")
     else:
@@ -570,7 +589,6 @@ def _build_acb_entry(name, pj, w, l, raw_pf, raw_pc, streak=""):
     if raw_pf is None or raw_pc is None:
         return None
 
-    # Si vienen como puntos totales acumulados en la temporada (ej. 1369 / 13 = 105.3), dividir por PJ
     ppg = (raw_pf / pj) if raw_pf > 120 else raw_pf
     oppg = (raw_pc / pj) if raw_pc > 120 else raw_pc
 
@@ -600,7 +618,6 @@ def fetch_acb():
     """Obtiene PF y PC reales por partido de Liga Endesa evitando columnas desplazadas."""
     teams = []
 
-    # 1) Intentar Rincón del Manager (suele exponer PJ, V, D, PF, PC acumulados limpios en tabla HTML)
     try:
         r = requests.get("https://www.rincondelmanager.com/smgr/clasificacion.php", headers=HEADERS, timeout=20)
         print(f"ACB RDM HTTP: {r.status_code}, bytes: {len(r.text)}")
@@ -627,7 +644,6 @@ def fetch_acb():
     except Exception as e:
         print(f"ACB RDM error: {e}")
 
-    # 2) Respaldo: Eurobasket mapeando columnas por cabecera en lugar de asumir posiciones fijas
     if not teams:
         try:
             url_eb = "https://www.eurobasket.com/Spain/basketball-Liga-Endesa-Standings.aspx"
@@ -679,6 +695,8 @@ def main():
         "updated_at": datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC"),
         "laliga": fetch_laliga(),
         "laliga_players": fetch_laliga_players_recent(days_back=90, min_games=1),
+        "premier": fetch_premier(),
+        "premier_players": fetch_premier_players_recent(days_back=90, min_games=1),
         "nba": fetch_nba(),
         "nba_players": fetch_nba_players_season(max_pages=8, min_games=5),
         "acb": fetch_acb(),
